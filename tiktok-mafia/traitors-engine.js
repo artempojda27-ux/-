@@ -88,13 +88,20 @@ function setBroadcast(fn) {
  * Движок считает, сколько займёт озвучка всего, что он отправил, и
  * перед следующей репликой, катсценой и голосованием ждёт, пока она кончится.
  */
-const SPOKEN = new Set(['line', 'narrate', 'lastword', 'clue', 'interrogate']);
+const SPOKEN = new Set(['line', 'narrate', 'lastword', 'clue', 'interrogate', 'twist', 'teaser', 'event', 'evidence']);
 let speechUntil = 0;
 function speechMs(text) {
   const words = String(text || '').split(/\s+/).filter(Boolean).length;
   return Math.round(words / 2.5 * 1000) + 700;   // ~150 слов в минуту + вдох
 }
 function trackSpeech(ev) {
+  if (ev.type === 'cutscene') {
+    // озвученная съёмка: голос идёт по планам, до конца последнего
+    const says = ev.says || (ev.say ? [ev.say] : []);
+    if (says.some(Boolean)) speechUntil = Math.max(Date.now(), speechUntil)
+      + (ev.cuts ? ev.cuts.reduce((a, x) => a + (x || 5040), 0) : speechMs(ev.say));
+    return;
+  }
   if (!SPOKEN.has(ev.type) || !ev.text) return;
   // браузер читает фразы по очереди: новая встаёт в хвост
   speechUntil = Math.max(Date.now(), speechUntil) + speechMs(ev.text);
@@ -153,12 +160,12 @@ function status(state, phase) {
     alive: alive.length, mafia: alive.filter((p) => p.role === 'traitor').length,
   });
 }
-async function cutscene(reel, caption = '', sub = '') {
+async function cutscene(reel, caption = '', sub = '', say = '') {
   const clips = reel.filter(Boolean);
   if (!clips.length) return;
   await settle();
-  broadcast({ type: 'cutscene', clips: clips.map((c) => c.src), caption, sub });
-  await sleep(cinema.reelMs(clips));
+  broadcast({ type: 'cutscene', clips: clips.map((c) => c.src), caption, sub, say });
+  await sleep(Math.max(cinema.reelMs(clips), say ? speechMs(say) + 900 : 0));
 }
 
 const INITIAL_SEED = Number(opt('seed')) || Math.floor(Math.random() * 1e9);
@@ -472,7 +479,8 @@ async function drainActions(state) {
 
     switch (a.kind) {
       case 'shield':
-        await cutscene([cinema.clip('act-shield')], `@${a.user}`, tr(`щит для ${target.name}: полиция стережёт дом`, 'shield for {name}: police watch the house', { name: target.name }));
+        await cutscene([cinema.clip('act-shield')], `@${a.user}`, tr(`щит для ${target.name}: полиция стережёт дом`, 'shield for {name}: police watch the house', { name: target.name }),
+          `${a.user}: ${tr(`щит для ${target.name}: полиция стережёт дом`, 'shield for {name}: police watch the house', { name: target.name })}`);
         state.shielded = target.name;
         state.log.push(`[${target.name} под защитой на эту ночь]`);
         announce(a);
@@ -486,7 +494,8 @@ async function drainActions(state) {
         break;
 
       case 'inspect': {
-        await cutscene([cinema.clip('act-inspect')], `@${a.user}`, tr(`проверка: досье на ${target.name}`, 'background check on {name}', { name: target.name }));
+        await cutscene([cinema.clip('act-inspect')], `@${a.user}`, tr(`проверка: досье на ${target.name}`, 'background check on {name}', { name: target.name }),
+          `${a.user}: ${tr(`проверка: досье на ${target.name}`, 'background check on {name}', { name: target.name })}`);
         const role = target.role;
         state.log.push(`[ПРОВЕРКА: ${target.name} — ${role === 'traitor' ? 'ПРЕДАТЕЛЬ' : 'ВЕРНЫЙ'}]`);
         announce(a);
@@ -496,7 +505,8 @@ async function drainActions(state) {
       }
 
       case 'evidence': {
-        await cutscene([cinema.clip('act-evidence')], `@${a.user}`, tr(`подкинул улику против ${target.name}`, 'planted evidence on {name}', { name: target.name }));
+        await cutscene([cinema.clip('act-evidence')], `@${a.user}`, tr(`подкинул улику против ${target.name}`, 'planted evidence on {name}', { name: target.name }),
+          `${a.user}: ${tr(`подкинул улику против ${target.name}`, 'planted evidence on {name}', { name: target.name })}`);
         // улику придумывает модель — так она ложится в текущий разговор,
         // а не выглядит вставкой из другого эфира
         let text = tr(`Кто-то видел, как ${target.name} ночью ${female(target) ? 'выходила' : 'выходил'} из комнаты.`,
@@ -808,10 +818,19 @@ function truthFootage(state) {
   }
   return segs;
 }
+/* Съёмка озвучена: каждую подпись читает рассказчик (say — если читать надо
+   не ровно то, что написано). План держится, пока фраза не договорена. */
+function voiced(segs) {
+  for (const x of segs) {
+    const text = x.say ?? x.cap;
+    if (text) x.cut = Math.max(x.cut || x.c.ms, speechMs(text) + 200);
+  }
+  return segs;
+}
 function footageMs(segs) { return segs.reduce((s, x) => s + (x.cut || x.c.ms), 0) + 700; }
 function footageEvent(segs) {
   return { type: 'cutscene', clips: segs.map((x) => x.c.src), cuts: segs.map((x) => x.cut || 0),
-    captions: segs.map((x) => x.cap), subs: segs.map((x) => x.sub) };
+    captions: segs.map((x) => x.cap), subs: segs.map((x) => x.sub), says: segs.map((x) => x.say ?? x.cap ?? '') };
 }
 
 /**
@@ -866,8 +885,7 @@ async function plotTwist(state, night) {
   await settle();
   const c = cinema.clip(t.clip);
   if (c) broadcast({ type: 'cutscene', clips: [c.src], caption: '', sub: '' });
-  broadcast({ type: 'twist', title: t.title, text: t.text });
-  broadcast({ type: 'narrate', text: t.text });
+  broadcast({ type: 'twist', title: t.title, text: t.text });   // сцена читает его сама
   state.log.push(`[${t.title}: ${t.text}]`);
   await sleep(Math.max(c ? c.ms : 0, 4500));
   await settle();
@@ -981,12 +999,11 @@ async function runGame() {
   // где он, до того как здесь начнут умирать.
   const life = cinema.cityLife();
   if (life.length) {
-    broadcast({ type: 'cutscene', clips: life.map((c) => c.src), cuts: life.map(() => 3600),
-      captions: life.map((c) => c.cap), subs: life.map(() => tr('город', 'the city')) });
-    await sleep(600);
-    broadcast({ type: 'narrate', text: tr('Приморский город. Солнце, пальмы и люди, у каждого из которых есть тайна.',
-      'A seaside city. Sun, palms, and people who each have a secret.') });
-    await sleep(life.length * 3600 + 100);
+    const segs = voiced(life.map((c, i) => ({ c, cut: 3600, cap: c.cap, sub: tr('город', 'the city'),
+      say: i ? c.cap : `${tr('Приморский город. Солнце, пальмы и люди, у каждого из которых есть тайна.',
+        'A seaside city. Sun, palms, and people who each have a secret.')} ${c.cap}` })));
+    broadcast(footageEvent(segs));
+    await sleep(footageMs(segs));
   }
 
   // Знакомство: каждый герой на видео, имя, кто он и что скрывает —
@@ -1061,13 +1078,14 @@ async function runGame() {
       const night = await nightPhase(state);
       const nightReel = nightFootage(state, night);
 
-      // Ночь — сразу съёмка камер: глава и голос рассказчика идут поверх
+      // Ночь — сразу съёмка камер. Рассказчик открывает ночь первой фразой
+      // первого плана, дальше читает подписи камер — один голос, без наложений
       if (nightReel.length) {
+        nightReel[0].say = `${narrate.nightOpen(state.round)} ${nightReel[0].cap || ''}`.trim();
+        voiced(nightReel);
         broadcast(footageEvent(nightReel));
         broadcast({ type: 'chapter', title: `${tr('НОЧЬ', 'NIGHT')} ${roman(state.round)}`, sub: narrate.clock(state.round) });
-        await sleep(1500);
-        broadcast({ type: 'narrate', text: narrate.nightOpen(state.round) });
-        await sleep(footageMs(nightReel) - 1500);
+        await sleep(footageMs(nightReel));
       }
       const occupied = [...new Set(Object.values(state.placement))];
       // перебивка по городу картинками — только если видео нет
@@ -1276,7 +1294,7 @@ async function runGame() {
 
   // крючок: тизер следующей серии и лучшие детективы эфира
   // «Как это было»: каждая ночь по фактам. Разгадка была возможна — вот она
-  const replay = truthFootage(state);
+  const replay = voiced(truthFootage(state));
   if (replay.length) {
     await settle();
     broadcast(footageEvent(replay));
@@ -1298,8 +1316,7 @@ async function runGame() {
     await sleep(CONFIG.beat * 2.5);
   }
   const next = hooks.teaser(state, winner);
-  broadcast({ type: 'teaser', text: next });
-  broadcast({ type: 'narrate', text: next });
+  broadcast({ type: 'teaser', text: next });   // сцена читает его сама
   await sleep(CONFIG.beat * 2);
 
   await settle();

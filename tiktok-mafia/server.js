@@ -42,18 +42,22 @@ const tts = require('./tts');
 const SPEAKER = {
   line: (e) => e.slug, lastword: (e) => e.slug, interrogate: (e) => e.slug,
   narrate: () => 'narrator', clue: () => 'narrator', event: () => 'host', evidence: () => 'host',
+  teaser: () => 'narrator', twist: () => 'narrator',
 };
+// что читать: у поворота — заголовок и текст, у остальных — текст
+const SAY = { twist: (e) => `${e.title}. ${e.text}` };
 let sendChain = Promise.resolve();
+const synth = (text, who) => (text ? tts.speak(text, who).catch(() => null) : Promise.resolve(null));
 function push(ev) {
-  if (!tts.ON || !SPEAKER[ev.type] || !ev.text) {
-    sendChain = sendChain.then(() => pushNow(ev));
-    return;
+  let ready = null;
+  if (tts.ON && SPEAKER[ev.type] && ev.text) {
+    ready = synth((SAY[ev.type] || ((e) => e.text))(ev), SPEAKER[ev.type](ev)).then((audio) => (audio ? { ...ev, audio } : ev));
+  } else if (tts.ON && ev.type === 'cutscene' && (ev.says || ev.say)) {
+    // съёмка: голос на каждый план, все фразы синтезируются сразу
+    ready = Promise.all([Promise.all((ev.says || []).map((t) => synth(t, 'narrator'))), synth(ev.say, 'host')])
+      .then(([audios, audio]) => ({ ...ev, audios, audio }));
   }
-  const ready = tts.speak(ev.text, SPEAKER[ev.type](ev)).catch(() => null);
-  sendChain = sendChain.then(async () => {
-    const audio = await ready;
-    pushNow(audio ? { ...ev, audio } : ev);
-  });
+  sendChain = sendChain.then(async () => pushNow(ready ? await ready : ev));
 }
 function pushNow(ev) {
   if (ev.type === 'stats') lastStats = ev;
@@ -271,7 +275,7 @@ engine.setVoteProvider(async (candidates, seconds) => {
 
 // ──────────────────────────────── HTTP ────────────────────────────────
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
 
   if (url.pathname === '/stream') {
@@ -290,6 +294,18 @@ const server = http.createServer((req, res) => {
     if (lastParty) res.write(`data: ${JSON.stringify(lastParty)}\n\n`);
     req.on('close', () => clients.delete(res));
     return;
+  }
+
+  // фраза, которую сцена говорит сама («Город засыпает», вскрытие роли…):
+  // озвучиваем по запросу, дальше — из кэша. Нет озвучки — 404, и сцена
+  // говорит голосом браузера
+  if (url.pathname === '/say') {
+    const text = (url.searchParams.get('t') || '').slice(0, 600);
+    const who = (url.searchParams.get('w') || 'narrator').replace(/[^a-z]/g, '');
+    const file = tts.ON && text ? await tts.speak(text, who).catch(() => null) : null;
+    if (!file) { res.writeHead(404); return res.end(); }
+    res.writeHead(302, { Location: file, 'Cache-Control': 'no-store' });
+    return res.end();
   }
 
   if (url.pathname === '/input' && req.method === 'POST') {

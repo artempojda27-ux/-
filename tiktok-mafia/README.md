@@ -147,6 +147,30 @@
     TIKTOK_USER=твой_ник node tiktok-bridge.js
     OBS: Browser Source → http://localhost:3000/scene.html, 1080x1920
 
+## Автозапуск по расписанию (Windows)
+
+Эфир сам стартует и заканчивается каждый день, без человека. Папка `windows/`:
+
+1. Скопируй `windows\stream.env.example` в `windows\stream.env` и впиши ключ
+   Anthropic, ник TikTok, язык, путь к OBS и имя сцены. Файл в git не попадает.
+2. В OBS один раз: холст 1080×1920, сцена с Browser Source
+   `http://localhost:3000/scene.html` («Control audio via OBS»),
+   в Настройки → Трансляция — сервер и ключ TikTok.
+3. Проверка вручную:
+   `powershell -ExecutionPolicy Bypass -File windows\start-stream.ps1`
+   (остановить — `windows\stop-stream.ps1`)
+4. Расписание, например с 20:00 до 23:00:
+   `powershell -ExecutionPolicy Bypass -File windows\install-schedule.ps1 -Start 20:00 -Stop 23:00`
+
+Что делает автозапуск: поднимает сервер, ждёт, пока он ответит, запускает мост
+к TikTok и OBS с трансляцией. Упал сервер — перезапускает; мост переподключается
+сам, пока эфир не начнётся. Журналы — `logs\<дата>\`.
+
+Условия: компьютер включён, сон отключён, ты вошёл в Windows (OBS нужен рабочий
+стол). Если TikTok выдаёт ключ трансляции на один эфир, его придётся вставлять
+в OBS перед каждым запуском — тогда поставь `OBS_AUTOSTREAM=0`, а трансляцию
+запускай кнопкой после того, как вставил ключ.
+
 ## Эфиры на Европу и США
 
 Один и тот же движок, английская версия включается переменной:

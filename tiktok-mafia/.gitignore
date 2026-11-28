@@ -10,3 +10,5 @@ detectives.json
 tts-cache/
 history.json
 teasers/*/
+windows/stream.env
+logs/

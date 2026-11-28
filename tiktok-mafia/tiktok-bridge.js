@@ -50,6 +50,9 @@ tiktok
   .catch((e) => {
     console.error('не подключиться:', e.message);
     console.error('эфир точно идёт прямо сейчас?');
+    // выходим: автозапуск (windows/start-stream.ps1) запустит мост заново
+    // через несколько секунд — так мост дождётся начала эфира сам
+    setTimeout(() => process.exit(2), 15000);
   });
 
 tiktok.on('chat', (d) => {
@@ -72,8 +75,8 @@ tiktok.on('gift', (d) => {
   console.log(`подарок: ${d.uniqueId} → ${d.giftName} (${coins})`);
 });
 
-tiktok.on('streamEnd', () => console.log('эфир закончился'));
-tiktok.on('disconnected', () => console.log('связь потеряна, переподключение...'));
+tiktok.on('streamEnd', () => { console.log('эфир закончился'); setTimeout(() => process.exit(3), 3000); });
+tiktok.on('disconnected', () => { console.log('связь потеряна, переподключение...'); setTimeout(() => process.exit(4), 3000); });
 
 process.on('SIGINT', () => {
   tiktok.disconnect();
